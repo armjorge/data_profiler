@@ -10,9 +10,11 @@ The point is a lighter way to model. Keep filling the model while it is still in
 
 **Keep filling the model.** Name a model, then add tables and columns from a spreadsheet or in the app. Mark primary keys and link columns into relationships as you learn them. You do not wait for a finished design before the checks are worth running. Changes are kept as history.
 
-**See the model.** The diagram shows the tables, the keys, and how each relationship actually behaves once the checks have run: one side or many, and whether every key finds a match.
+**See the model.** The diagram shows the tables, the keys, and how each relationship actually behaves once the checks have run: one side or many, and whether every key finds a match. Filter large models, switch layout and theme, and export SVG or PNG from the diagram toolbar.
 
-**Get the same reports for the whole model.** One step writes the query files for duplicates, primary-key uniqueness, nulls in keys, and each relationship. There are many files. The reports stay the ones above. Run the SQL yourself in Snowflake or DuckDB, or run it from the app and read the summary.
+**Get the same reports for the whole model.** One step writes the query files for duplicates, primary-key uniqueness, nulls in keys, and each relationship. There are many files. The reports stay the ones above. Run the SQL yourself in Snowflake, DuckDB, or Redshift, or run it from the app and read the summary.
+
+**Use more than one warehouse login.** On the Data model page, name ODBC connections for the model’s provider (DSN or connection string). Query pages and the ERD each pick which connection’s results to use. Results are stored per connection; a long-running file times out and the run continues with the next.
 
 ## Start
 
@@ -26,4 +28,4 @@ uv run streamlit run app/Home.py
 
 The catalog of models lives in DuckDB, local or on MotherDuck. Set `duckdburl` in `.env` (`./db_modeling.duckdb` or `md:db_modeling`). A MotherDuck URL also needs `motherduck_token`. Leave `duckdburl` empty to choose the catalog in the app for that session.
 
-To run the generated SQL from the app, set `odbc_snowflake` or `odbc_duckdb` to a DSN or a connection string, and install that warehouse's ODBC driver. On macOS that is `brew install unixodbc` plus the Snowflake or DuckDB driver. Skip this if you prefer to run the query files yourself.
+To run the generated SQL from the app, either add named ODBC connections in the Data model page or set an env fallback: `odbc_snowflake`, `odbc_duckdb`, or `odbc_redshift` to a DSN or a connection string. Optional: `odbc_query_timeout_seconds` (default 900). Install that warehouse’s ODBC driver. On macOS that is `brew install unixodbc` plus the Snowflake, DuckDB, or Redshift driver. Skip this if you prefer to run the query files yourself.
