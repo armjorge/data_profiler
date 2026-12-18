@@ -86,8 +86,21 @@ def summarize(raw: pd.DataFrame) -> pd.DataFrame:
     return grouped[list(SUMMARY_COLUMNS)].reset_index(drop=True)
 
 
-def report_path(model_name: str, root: Path | None = None) -> Path:
-    return model_folder(model_name, root) / RELATIONSHIPS_ANALYSIS_DIR / REPORT_FILE
+def report_path(
+    model_name: str,
+    root: Path | None = None,
+    *,
+    connection_id: str | None = None,
+) -> Path:
+    from data_profiler.execution import connection_dir_name
+
+    base = model_folder(model_name, root)
+    scoped = base / connection_dir_name(connection_id) / RELATIONSHIPS_ANALYSIS_DIR / REPORT_FILE
+    if connection_id is None:
+        legacy = base / RELATIONSHIPS_ANALYSIS_DIR / REPORT_FILE
+        if legacy.exists() and not scoped.exists():
+            return legacy
+    return scoped
 
 
 def build_report(
@@ -95,10 +108,14 @@ def build_report(
     provider: str,
     relationships: Sequence[Relationship],
     root: Path | None = None,
+    *,
+    connection_id: str | None = None,
 ) -> RelationshipReport:
     parts, missing, sources = [], [], []
     for relationship in relationships:
-        path = relationship_result_path(model_name, provider, relationship, root)
+        path = relationship_result_path(
+            model_name, provider, relationship, root, connection_id=connection_id
+        )
         if not path.exists():
             missing.append(relationship.label)
             continue
@@ -115,20 +132,29 @@ def create_report(
     provider: str,
     relationships: Sequence[Relationship],
     root: Path | None = None,
+    *,
+    connection_id: str | None = None,
 ) -> RelationshipReport:
-    report = build_report(model_name, provider, relationships, root)
+    report = build_report(
+        model_name, provider, relationships, root, connection_id=connection_id
+    )
     if not report.sources:
         raise RelationshipAnalysisError(
             "No relationship has a result yet. Run its SQL in 4. Query generated SQL first."
         )
-    path = report_path(model_name, root)
+    path = report_path(model_name, root, connection_id=connection_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     report.frame.to_csv(path, index=False)
     return report
 
 
-def load_report(model_name: str, root: Path | None = None) -> pd.DataFrame | None:
-    path = report_path(model_name, root)
+def load_report(
+    model_name: str,
+    root: Path | None = None,
+    *,
+    connection_id: str | None = None,
+) -> pd.DataFrame | None:
+    path = report_path(model_name, root, connection_id=connection_id)
     if not path.exists():
         return None
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)

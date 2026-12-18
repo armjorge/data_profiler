@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from data_profiler.dialects.base import MODES, Dialect, Mode
 from data_profiler.dialects.duckdb import DuckDBDialect
+from data_profiler.dialects.redshift import RedshiftDialect
 from data_profiler.dialects.snowflake import SnowflakeDialect
 
 PROVIDERS: tuple[str, ...] = ("snowflake", "duckdb", "postgresql", "redshift")
 
 _DIALECTS: dict[str, Dialect] = {
-    dialect.name: dialect for dialect in (SnowflakeDialect(), DuckDBDialect())
+    dialect.name: dialect
+    for dialect in (SnowflakeDialect(), DuckDBDialect(), RedshiftDialect())
 }
 
 PROVIDER_LABELS = {

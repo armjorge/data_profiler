@@ -209,4 +209,16 @@ def ensure_schema(catalog: Catalog) -> None:
         )
         """
     )
+    connection.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS {catalog.table("odbc_connection")} (
+            connection_id VARCHAR NOT NULL,
+            label VARCHAR NOT NULL,
+            sql_provider VARCHAR NOT NULL,
+            dsn_or_conn VARCHAR NOT NULL,
+            is_active BOOLEAN NOT NULL,
+            load_date TIMESTAMP NOT NULL
+        )
+        """
+    )
     upgrade_catalog(catalog, copy_legacy_foreign_keys=not relations_existed)

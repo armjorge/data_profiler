@@ -206,3 +206,140 @@ For the selected source column, the Relationships panel SHALL list each active l
 #### Scenario: Two columns in one relationship
 - **WHEN** one relationship links `sales.items.order_pk1` to `sales.orders.pk1` and `sales.items.order_pk2` to `sales.orders.pk2`, and the user selects `sales.items.order_pk1`
 - **THEN** the two pairs are under the heading `sales.items → sales.orders`, and each pair line names both columns
+
+### Requirement: Compound filters on the details view
+The Data model view SHALL let the user filter active details by database, schema, table, and column. Each rule SHALL name one field, one operator (`starts with`, `ends with`, `contains`, or `equals`), and a text value. Matching SHALL ignore case. Rules inside a group SHALL combine with AND; groups SHALL combine with OR. With no rules, every active row SHALL stay visible.
+
+#### Scenario: AND group then OR group
+- **WHEN** the user adds a group with `table starts with pub_` and `column ends with _sk`, and another group with `table starts with period`
+- **THEN** the view shows columns that match the first group or the second group, and no other columns
+
+#### Scenario: Empty filter
+- **WHEN** the user clears every filter rule
+- **THEN** every active column of the model is visible again
+
+#### Scenario: Database field available
+- **WHEN** the user opens the filter editor
+- **THEN** `database` is among the field choices
+
+### Requirement: Filtered relationship picker
+While a filter is active, the relationship picker SHALL offer only source columns, reference tables, and reference columns that appear in the filtered view, still excluding the source column's own table. With no filter, the picker SHALL keep offering every active table and column of the model under the existing rules.
+
+#### Scenario: Filter hides a table
+- **WHEN** the filter keeps only tables that start with `pub_` and the model also has `sales.orders`
+- **THEN** `sales.orders` is not offered as a reference table
+
+#### Scenario: Filter keeps two tables
+- **WHEN** the filtered view shows columns from `pub_fact` and `pub_dim`, and the user picks a source column on `pub_fact`
+- **THEN** the reference table choices include `pub_dim` and exclude `pub_fact`
+
+### Requirement: Export details and relationships
+The Data model view SHALL let the user download an xlsx of the currently visible details and the active relationships whose both ends are visible. The details sheet SHALL include separated `database`, `schema`, and `table` columns plus `table_path`, and the other on-screen detail fields including derived `is_fk` and `reference`. The relationships sheet SHALL list each active pair with its tables, columns, and `relationship_id`.
+
+#### Scenario: Filtered export
+- **WHEN** the filter shows only `pub_` tables and the user exports
+- **THEN** the workbook holds only those detail rows and only relationships whose source and target tables are both among them
+
+#### Scenario: Full view export
+- **WHEN** no filter is set and the user exports
+- **THEN** the workbook holds every active detail row and every active relationship pair of the model
+
+### Requirement: Import details and/or relationships from export
+The Data model view SHALL let the user upload a previously exported xlsx and choose to import details, relationships, or both. Detail import SHALL follow the same validation and history rules as the filled template. Relationship import SHALL create or keep links under the existing foreign-key rules and SHALL reject pairs whose columns are missing from the model after the detail import of that run.
+
+#### Scenario: Details only
+- **WHEN** the user imports an export and chooses details only
+- **THEN** detail rows are saved and no relationship rows are added from the relationships sheet
+
+#### Scenario: Relationships after details
+- **WHEN** the user imports both, and the file has a valid pair whose columns are in the details sheet
+- **THEN** the pair becomes an active relationship after the details are saved
+
+#### Scenario: Orphan relationship rejected
+- **WHEN** the user imports relationships only and a pair names a column the model does not have
+- **THEN** that pair is rejected with a reason and other valid pairs still import
+
+### Requirement: Drop a table from the model
+The Data model view SHALL let the user drop an entire table from the selected model. Dropping SHALL deactivate every active detail row of that table and SHALL NOT delete history. Relationships that used those columns SHALL stop counting as active under the existing active-relationship rules.
+
+#### Scenario: Drop one table
+- **WHEN** the user drops `sales.orders`, which has three active columns
+- **THEN** those three rows become inactive, the view no longer lists `sales.orders`, and links that pointed at those columns are no longer shown as active foreign keys
+
+#### Scenario: Other tables stay
+- **WHEN** the user drops `sales.orders` in a model that also has `sales.items`
+- **THEN** `sales.items` remains active and unchanged
+
+### Requirement: Inline ERD before relationships
+The Data model view SHALL show a Mermaid ERD of the currently filtered tables and columns immediately before the Relationships section. The diagram SHALL include the visible columns of those tables and SHALL draw an active relationship only when both of its tables appear in the filtered view. When the filter leaves no visible columns, the preview SHALL say so and draw nothing.
+
+#### Scenario: Filtered preview
+- **WHEN** the filter shows only `pub_fact` and `pub_dim`, and an active link connects them
+- **THEN** the preview draws those two tables with their visible columns and that link, and does not draw tables outside the filter
+
+#### Scenario: Link with one end hidden
+- **WHEN** `pub_fact` is linked to `sales.orders` and the filter shows only `pub_fact`
+- **THEN** the preview shows `pub_fact` without that link
+
+#### Scenario: Empty filter result
+- **WHEN** the filter matches no columns
+- **THEN** the preview says there is nothing to draw and does not render a diagram
+
+### Requirement: Inline ERD helps relationship editing
+The inline ERD SHALL update when the filter or the model's active relationships change on the page, so the user can add or remove links without leaving the Data model view. The separate Model ERD page SHALL remain available for the full model.
+
+#### Scenario: New link appears in the preview
+- **WHEN** the user adds a link between two tables that are both visible in the filter
+- **THEN** the next view of the page shows that link on the inline ERD
+
+#### Scenario: Dedicated page still exists
+- **WHEN** the user opens 4. Model ERD
+- **THEN** that page still shows the model's ERD as before
+
+### Requirement: Database in compound filters
+The Data model compound filter SHALL include `database` as a filterable field alongside `schema`, `table`, and `column`, using the same operators and AND/OR group rules. Matching on `database` SHALL use the detail row's database name and SHALL ignore case. An empty database name SHALL match only rules that target an empty value under the chosen operator.
+
+#### Scenario: Filter by database
+- **WHEN** the user adds `database equals CRM` and the model has tables in `CRM` and `OPS`
+- **THEN** only columns whose database is `CRM` are visible
+
+#### Scenario: Database with table prefix
+- **WHEN** the user adds a group with `database equals CRM` and `table starts with mkt_`
+- **THEN** only columns in `CRM` tables starting with `mkt_` are visible
+
+### Requirement: Separated path columns on export and import
+The details sheet of the export workbook and the blank template SHALL include separate `database`, `schema`, and `table` columns in addition to a combined path column named `table_path` (the full `database.schema.table` form when parts exist). The on-screen details grid MAY keep showing a single path for editing convenience. Import SHALL accept a row that supplies either `table_path` or the separated `database` / `schema` / `table` fields (or both, with `table_path` winning when present and non-empty). Relationship sheets MAY keep using full paths for from/to tables.
+
+#### Scenario: Export includes separated columns
+- **WHEN** the user exports visible details that include `CRM.src_data.mkt_lead`
+- **THEN** the details sheet has columns `database`, `schema`, `table`, and `table_path`, with values `CRM`, `src_data`, `mkt_lead`, and `CRM.src_data.mkt_lead`
+
+#### Scenario: Import with separated columns only
+- **WHEN** the user imports a row with `database` `CRM`, `schema` `src_data`, `table` `orders`, and empty `table_path`
+- **THEN** the row is saved as table path `CRM.src_data.orders`
+
+#### Scenario: Import with combined path
+- **WHEN** the user imports a row with `table_path` `CRM.src_data.orders` and blank separated columns
+- **THEN** the row is saved as `CRM.src_data.orders`
+
+#### Scenario: Blank template headers
+- **WHEN** the user downloads the blank template
+- **THEN** the details sheet headers include `database`, `schema`, `table`, `table_path`, and the other detail columns already required for export
+
+### Requirement: ODBC connection registry
+The catalog SHALL store named ODBC connections with a label, `sql_provider`, and a DSN name or connection string. The user SHALL be able to add, update, and deactivate connections. Active connections SHALL be listable filtered by provider. Secrets in connection strings SHALL NOT be shown in clear text in the UI.
+
+#### Scenario: Add Snowflake connection
+- **WHEN** the user adds connection `prod` with provider `snowflake` and DSN `SnowflakeProd`
+- **THEN** an active catalog row exists for that label and provider
+
+#### Scenario: List by provider
+- **WHEN** the model provider is `duckdb` and both Snowflake and DuckDB connections exist
+- **THEN** DuckDB query and ERD pickers only offer the DuckDB connections
+
+### Requirement: Discover installed ODBC drivers and DSNs
+When creating or editing a connection, the app SHALL offer names discovered from the host: on Linux/macOS from ODBC ini files (`odbcinst.ini` / `odbc.ini`), and on Windows from the installed 64-bit ODBC drivers (and DSNs when available). The user SHALL still save an explicit catalog row; discovery SHALL NOT silently bind a driver to a provider.
+
+#### Scenario: macOS driver list
+- **WHEN** `~/.odbcinst.ini` defines `Snowflake ODBC`
+- **THEN** that name appears among discoverable drivers for the connection form

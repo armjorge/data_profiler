@@ -7,7 +7,7 @@ Defines which SQL languages the app can generate code for, how the language is c
 ## Requirements
 
 ### Requirement: Snowflake and DuckDB generate SQL
-The system SHALL generate SQL in the Snowflake and DuckDB languages. Every generated statement SHALL use the syntax of the language it was generated for.
+The system SHALL generate SQL in the Snowflake, DuckDB, and Redshift languages. Every generated statement SHALL use the syntax of the language it was generated for.
 
 #### Scenario: Snowflake model
 - **WHEN** SQL is generated for a model whose `sql_provider` is `snowflake`
@@ -16,6 +16,10 @@ The system SHALL generate SQL in the Snowflake and DuckDB languages. Every gener
 #### Scenario: DuckDB model
 - **WHEN** SQL is generated for a model whose `sql_provider` is `duckdb`
 - **THEN** every statement uses DuckDB syntax and also runs on MotherDuck
+
+#### Scenario: Redshift model
+- **WHEN** SQL is generated for a model whose `sql_provider` is `redshift`
+- **THEN** every statement uses Redshift syntax
 
 ### Requirement: Language comes from the model
 For cases 3, 4, and 5 the system SHALL take the SQL language from the selected model's `sql_provider`. It SHALL NOT ask for the language again in those views.
@@ -29,7 +33,7 @@ When the language cannot generate SQL yet, the system SHALL refuse to generate a
 
 #### Scenario: PostgreSQL model
 - **WHEN** the user generates SQL for a model whose `sql_provider` is `postgresql`
-- **THEN** the app shows that PostgreSQL cannot generate SQL yet, lists Snowflake and DuckDB as supported, and writes no file
+- **THEN** the app shows that PostgreSQL cannot generate SQL yet, lists the supported languages including Redshift, and writes no file
 
 ### Requirement: Identifiers are quoted for the language
 The system SHALL quote table and column names using the quoting rules of the target language, so names with spaces, mixed case, or reserved words produce valid SQL.

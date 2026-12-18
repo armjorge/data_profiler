@@ -252,6 +252,34 @@ def save_details(
     return result
 
 
+def deactivate_table(catalog: Catalog, data_model_id: str, ref: TableRef) -> int:
+    """Deactivate every active column of `ref`. History rows are kept."""
+    stamp = now_gmt6()
+    table = catalog.table("data_model_details")
+    params = [
+        data_model_id,
+        (ref.database or "").lower(),
+        (ref.schema or "").lower(),
+        ref.table.lower(),
+    ]
+    where = """
+        is_active
+        AND data_model_id = ?
+        AND lower(coalesce(database_name, '')) = ?
+        AND lower(coalesce(schema_name, '')) = ?
+        AND lower(table_name) = ?
+    """
+    count = catalog.connection.execute(
+        f"SELECT COUNT(*) FROM {table} WHERE {where}", params
+    ).fetchone()[0]
+    if count:
+        catalog.connection.execute(
+            f"UPDATE {table} SET is_active = FALSE, load_date = ? WHERE {where}",
+            [stamp, *params],
+        )
+    return int(count)
+
+
 def model_tables(details: Sequence[DetailRow]) -> list[TableSpec]:
     """Active details grouped per table, keys and columns in model order."""
     grouped: dict[TableRef, list[DetailRow]] = {}

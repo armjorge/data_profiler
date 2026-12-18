@@ -3,15 +3,26 @@ from dataclasses import replace
 import pandas as pd
 import streamlit as st
 
-from data_profiler.app_support import require_catalog, select_model, setup_page
+from data_profiler.analysis import preferred_profile_report
+from data_profiler.app_support import (
+    ERD_ODBC_CONNECTION_KEY,
+    pick_odbc_connection,
+    render_odbc_connections_editor,
+    require_catalog,
+    select_model,
+    setup_page,
+)
 from data_profiler.catalog.details import (
     HISTORY_COLUMNS,
     DetailRow,
     SaveResult,
+    deactivate_table,
     history,
     list_details,
     save_details,
 )
+from data_profiler.catalog.exchange import build_export, read_export
+from data_profiler.catalog.filters import FIELDS, OPERATORS, Rule, apply_filters, parse_filter_rows
 from data_profiler.catalog.models import ModelError, create_model, update_model
 from data_profiler.catalog.relations import (
     LinkError,
@@ -21,8 +32,27 @@ from data_profiler.catalog.relations import (
     picker_options,
     remove_link,
 )
-from data_profiler.catalog.template import TemplateError, build_template, read_template
-from data_profiler.dialects import PROVIDER_LABELS, PROVIDERS
+from data_profiler.catalog.template import TemplateError
+from data_profiler.dialects import PROVIDER_LABELS, PROVIDERS, UnsupportedProviderError
+from data_profiler.erd import (
+    ERD_DIRECTION_KEY,
+    ERD_DIRECTION_LR,
+    ERD_DIRECTION_OPTIONS,
+    ERD_SHOW_TYPES_KEY,
+    ERD_THEME_BRIGHT,
+    ERD_THEME_DARK,
+    ERD_THEME_KEY,
+    ERD_THEME_OPTIONS,
+    cardinality,
+    merge_edges,
+    mermaid_direction,
+    mermaid_html,
+    mermaid_theme_name,
+    metrics_from_report,
+    render_erd,
+)
+from data_profiler.relationships import model_relationships, relationship_result_path
+from data_profiler.relationships.analysis import RelationshipAnalysisError, read_raw
 
 setup_page("3. Data model")
 catalog = require_catalog()
@@ -30,12 +60,26 @@ catalog = require_catalog()
 EDITABLE = ["column_description", "column_type", "is_pk"]
 BOOL_FIELDS = {"is_pk"}
 NEW_RELATIONSHIP = "New relationship"
+OPERATOR_LABELS = {
+    "starts_with": "starts with",
+    "ends_with": "ends with",
+    "contains": "contains",
+    "equals": "equals",
+}
+FILTER_KEY = "data_model_filter_rows"
 
 
 def show_save_result(result: SaveResult) -> None:
     st.success(f"Saved {result.inserted} row(s). Unchanged: {result.unchanged}.")
     for row, reason in result.rejected:
         st.error(f"{row.ref.full_path}.{row.column_name} was not saved: {reason}")
+
+
+def parse_filter_editor(frame: pd.DataFrame) -> list[list[Rule]]:
+    groups, errors = parse_filter_rows(frame.to_dict("records"))
+    for message in errors:
+        st.warning(f"Ignored filter row: {message}")
+    return groups
 
 
 with st.expander("Create a model", expanded=False):
@@ -72,42 +116,107 @@ with st.expander("Edit model name or provider"):
             else:
                 st.rerun()
 
-st.subheader("Template")
-left, right = st.columns(2)
-left.download_button(
-    "Download xlsx template",
-    data=build_template(),
-    file_name=f"{model.model_name}_data_model_details.xlsx",
-    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-)
-left.caption("`table` and `column_name` are required. `table` may hold `database.schema.table`.")
-upload = right.file_uploader("Import a filled template", type=["xlsx"])
-if upload is not None and right.button("Import"):
-    try:
-        imported = read_template(upload.getvalue())
-    except TemplateError as error:
-        st.error(str(error))
-    else:
-        for row_number, reason in imported.rejected:
-            st.warning(f"Row {row_number} rejected: {reason}")
-        if imported.rows:
-            show_save_result(save_details(catalog, model.data_model_id, imported.rows, keep_empty=True))
-        if imported.references:
-            linked = import_references(catalog, model.data_model_id, imported.references)
-            st.success(f"Relationships added: {linked.added}. Already linked: {linked.unchanged}.")
-            for row_number, reason in linked.rejected:
-                st.warning(f"Row {row_number} relationship not saved: {reason}")
+render_odbc_connections_editor(catalog, model.sql_provider)
 
 details = list_details(catalog, model.data_model_id)
 links = list_links(catalog, model.data_model_id, details)
-st.subheader(f"Details ({len(details)} active columns)")
+visible: list[DetailRow] = details
+references: dict[str, list[str]] = {}
+
+if details:
+    st.subheader("Filter")
+    st.caption("Rules in the same group are AND; different groups are OR. Leave empty to show all.")
+    st.session_state.setdefault(
+        FILTER_KEY,
+        pd.DataFrame([{"group": 1, "field": "table", "operator": "starts_with", "value": ""}]),
+    )
+    filter_frame = st.data_editor(
+        st.session_state[FILTER_KEY],
+        num_rows="dynamic",
+        hide_index=True,
+        column_config={
+            "group": st.column_config.NumberColumn("group", min_value=1, step=1, help="Same group = AND"),
+            "field": st.column_config.SelectboxColumn("field", options=list(FIELDS)),
+            "operator": st.column_config.SelectboxColumn(
+                "operator",
+                options=list(OPERATORS),
+                format_func=lambda value: OPERATOR_LABELS.get(value, value),
+            ),
+            "value": st.column_config.TextColumn("value"),
+        },
+        key=f"filter_editor_{model.data_model_id}",
+    )
+    st.session_state[FILTER_KEY] = filter_frame
+    visible = apply_filters(details, parse_filter_editor(filter_frame))
+    st.caption(f"Showing {len(visible)} of {len(details)} columns.")
+    for link in links:
+        references.setdefault(link.source.attribute_pk, []).append(link.target.label)
+
+st.subheader("Export / import")
+st.caption(
+    "One workbook shape: `details` and `relationships` sheets. "
+    "Download a blank template, export the current view, or import either."
+)
+export_left, export_right = st.columns(2)
+export_left.download_button(
+    "Download blank template",
+    data=build_export([], []),
+    file_name=f"{model.model_name}_data_model_template.xlsx",
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    help="Empty details + relationships sheets with the same headers as an export.",
+)
+if details:
+    export_left.download_button(
+        "Export visible details + relationships",
+        data=build_export(visible, links, references),
+        file_name=f"{model.model_name}_data_model_export.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="export_visible_download",
+    )
+exchange_upload = export_right.file_uploader(
+    "Import workbook",
+    type=["xlsx"],
+    key="exchange_upload",
+    help="Accepts a blank template or a previous export. Sheets are detected by name.",
+)
+import_details = export_right.checkbox("Import details", value=True)
+import_relationships = export_right.checkbox("Import relationships", value=True)
+if exchange_upload is not None and export_right.button(
+    "Import",
+    disabled=not (import_details or import_relationships),
+):
+    try:
+        exchanged = read_export(
+            exchange_upload.getvalue(),
+            import_details=import_details,
+            import_relationships=import_relationships,
+        )
+    except TemplateError as error:
+        st.error(str(error))
+    else:
+        for row_number, reason in exchanged.detail_rejected:
+            st.warning(f"Details row {row_number} rejected: {reason}")
+        if exchanged.details:
+            show_save_result(save_details(catalog, model.data_model_id, exchanged.details, keep_empty=True))
+        for row_number, reason in exchanged.links.rejected:
+            st.warning(f"Relationships row {row_number} rejected: {reason}")
+        if exchanged.links.references:
+            linked = import_references(catalog, model.data_model_id, exchanged.links.references)
+            st.success(f"Relationships added: {linked.added}. Already linked: {linked.unchanged}.")
+            for row_number, reason in linked.rejected:
+                st.warning(f"Row {row_number} relationship not saved: {reason}")
+        st.rerun()
+
 if not details:
-    st.info("Import a template to add columns.")
+    st.info("Import a workbook to add columns.")
     st.stop()
 
-references: dict[str, list[str]] = {}
-for link in links:
-    references.setdefault(link.source.attribute_pk, []).append(link.target.label)
+st.subheader(f"Details ({len(visible)} visible)")
+if not visible:
+    st.subheader("ERD preview")
+    st.info("Nothing to draw. Adjust the filter to show columns.")
+    st.info("No columns match the filter.")
+    st.stop()
 
 frame = pd.DataFrame(
     [
@@ -118,7 +227,7 @@ frame = pd.DataFrame(
             "is_fk": row.attribute_pk in references,
             "reference": ", ".join(references.get(row.attribute_pk, [])) or None,
         }
-        for row in details
+        for row in visible
     ]
 )
 edited = st.data_editor(
@@ -131,7 +240,7 @@ edited = st.data_editor(
         "is_fk": st.column_config.CheckboxColumn("is_fk", help="Set in Relationships below"),
         "reference": st.column_config.TextColumn("reference", help="Set in Relationships below"),
     },
-    key=f"editor_{model.data_model_id}",
+    key=f"editor_{model.data_model_id}_{len(visible)}",
 )
 
 
@@ -143,7 +252,7 @@ def _value(value):
 
 if st.button("Save edits", type="primary"):
     changed = []
-    for original, (_, row) in zip(details, edited.iterrows()):
+    for original, (_, row) in zip(visible, edited.iterrows()):
         updates = {name: _value(row[name]) for name in EDITABLE}
         updates["is_pk"] = bool(updates["is_pk"])
         candidate = replace(original, **updates)
@@ -155,8 +264,17 @@ if st.button("Save edits", type="primary"):
     else:
         st.info("Nothing changed.")
 
+st.subheader("Drop table")
+table_paths = sorted({row.ref.full_path: row.ref for row in visible}.items(), key=lambda item: item[0].lower())
+table_choices = {path: ref for path, ref in table_paths}
+drop_table = st.selectbox("Table to drop from the model", list(table_choices))
+if st.button("Drop table and its columns", type="secondary"):
+    removed = deactivate_table(catalog, model.data_model_id, table_choices[drop_table])
+    st.success(f"Deactivated {removed} column(s) from {drop_table}.")
+    st.rerun()
+
 st.subheader("Fill in bulk")
-labels = {row.label: row for row in details}
+labels = {row.label: row for row in visible}
 selected = st.multiselect("Columns", list(labels))
 field = st.selectbox("Field", EDITABLE)
 if field in BOOL_FIELDS:
@@ -167,14 +285,112 @@ if st.button("Apply to selected", disabled=not selected):
     rows: list[DetailRow] = [replace(labels[label], **{field: value}) for label in selected]
     show_save_result(save_details(catalog, model.data_model_id, rows))
 
+st.subheader("ERD preview")
+st.caption(
+    "Filtered tables and columns. Links appear only when both ends are visible. "
+    "Layout, theme, and Show types are shared with 4. Model ERD."
+)
+diagram_connection = pick_odbc_connection(
+    catalog,
+    model.sql_provider,
+    key=ERD_ODBC_CONNECTION_KEY,
+    label="Diagram ODBC connection",
+    help="Profile metrics and relationship cardinalities come from this connection’s results.",
+)
+preview_row = st.columns(4)
+preview_keys_only = preview_row[0].toggle(
+    "Keys only",
+    key=f"erd_preview_keys_{model.data_model_id}",
+    help="Show only PK and FK columns.",
+)
+st.session_state.setdefault(ERD_SHOW_TYPES_KEY, False)
+preview_show_types = preview_row[1].toggle(
+    "Show types",
+    key=ERD_SHOW_TYPES_KEY,
+    persist_state="session",
+    help="Include warehouse column types on attributes.",
+)
+st.session_state.setdefault(ERD_DIRECTION_KEY, ERD_DIRECTION_LR)
+preview_direction = preview_row[2].segmented_control(
+    "Layout",
+    options=list(ERD_DIRECTION_OPTIONS),
+    key=ERD_DIRECTION_KEY,
+    persist_state="session",
+    help="Top–Bottom or Left–Right Mermaid layout.",
+)
+preview_height = preview_row[3].number_input(
+    "Diagram height",
+    min_value=200,
+    value=400,
+    step=50,
+    key=f"erd_preview_height_{model.data_model_id}",
+)
+streamlit_dark = getattr(getattr(st.context, "theme", None), "type", None) == "dark"
+st.session_state.setdefault(
+    ERD_THEME_KEY,
+    ERD_THEME_DARK if streamlit_dark else ERD_THEME_BRIGHT,
+)
+preview_erd_theme = st.segmented_control(
+    "Theme",
+    options=list(ERD_THEME_OPTIONS),
+    key=ERD_THEME_KEY,
+    persist_state="session",
+    help="Bright or Dark for this preview (shared with Model ERD).",
+)
+preview_relationships = model_relationships(links)
+preview_cardinalities = {}
+for relationship in preview_relationships:
+    try:
+        path = relationship_result_path(
+            model.model_name,
+            model.sql_provider,
+            relationship,
+            connection_id=diagram_connection.connection_id,
+        )
+    except UnsupportedProviderError:
+        break
+    if not path.exists():
+        continue
+    try:
+        preview_cardinalities[relationship.relationship_id] = cardinality(read_raw(path))
+    except RelationshipAnalysisError:
+        continue
+preview_edges = merge_edges(preview_relationships, preview_cardinalities)
+preview_tables = {row.ref.full_path for row in visible}
+preview_report = preferred_profile_report(
+    model.model_name, connection_id=diagram_connection.connection_id
+)
+preview_profiles = metrics_from_report(preview_report) if preview_report is not None else {}
+if not preview_profiles:
+    st.caption(f"No profile results yet for connection '{diagram_connection.label}'.")
+preview_text = render_erd(
+    visible,
+    preview_edges,
+    tables=preview_tables,
+    keys_only=preview_keys_only,
+    profiles=preview_profiles,
+    direction=mermaid_direction(preview_direction or st.session_state[ERD_DIRECTION_KEY]),
+    show_types=bool(preview_show_types),
+)
+preview_theme = mermaid_theme_name(preview_erd_theme or st.session_state[ERD_THEME_KEY])
+st.iframe(
+    mermaid_html(preview_text, preview_theme),
+    height=int(preview_height),
+    alt="Filtered entity relationship diagram for the current Data model view",
+)
+
 st.subheader("Relationships")
+st.caption("Source and reference choices follow the filtered view.")
 notice = st.session_state.pop("relationship_notice", None)
 if notice:
     st.success(notice)
+if not labels:
+    st.info("No filtered columns to link.")
+    st.stop()
 source = labels[st.selectbox("Source column", list(labels))]
-options = picker_options(details, links, source)
+options = picker_options(visible, links, source)
 if not options:
-    st.info("Add another table to this model to link this column.")
+    st.info("Add another visible table to this model to link this column.")
 else:
     tables = {option.ref.full_path: option for option in options}
     option = tables[st.selectbox("Reference table", list(tables))]

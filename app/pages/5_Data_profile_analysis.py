@@ -7,7 +7,13 @@ from data_profiler.analysis import (
     load_report,
     report_path,
 )
-from data_profiler.app_support import require_catalog, select_model, setup_page
+from data_profiler.app_support import (
+    QUERY_ODBC_CONNECTION_KEY,
+    pick_odbc_connection,
+    require_catalog,
+    select_model,
+    setup_page,
+)
 from data_profiler.catalog.details import list_details, model_tables
 from data_profiler.dialects import UnsupportedProviderError, get_dialect
 from data_profiler.profiling import write_variation_sql
@@ -18,8 +24,16 @@ model = select_model(catalog)
 if model is None:
     st.stop()
 
+selected_connection = pick_odbc_connection(
+    catalog,
+    model.sql_provider,
+    key=QUERY_ODBC_CONNECTION_KEY,
+    label="ODBC connection",
+    help="Build the report from this connection’s query result CSVs.",
+)
 mode = st.radio("Mode", ["not_safe", "safe"], horizontal=True)
 tables = model_tables(list_details(catalog, model.data_model_id))
+connection_id = selected_connection.connection_id
 
 COLUMN_HELP = {
     "duplicates": st.column_config.CheckboxColumn(
@@ -39,15 +53,18 @@ COLUMN_HELP = {
 st.subheader("Report")
 if st.button("Build report", type="primary"):
     try:
-        report = create_report(model.model_name, mode, tables)
+        report = create_report(
+            model.model_name, mode, tables, connection_id=connection_id
+        )
     except AnalysisError as error:
         st.error(str(error))
     else:
-        st.success(f"Built from {len(report.sources)} CSV file(s), saved to `{report_path(model.model_name, mode)}`.")
+        saved_path = report_path(model.model_name, mode, connection_id=connection_id)
+        st.success(f"Built from {len(report.sources)} CSV file(s), saved to `{saved_path}`.")
         if report.missing:
             st.warning("No result for: " + ", ".join(report.missing))
 
-saved = load_report(model.model_name, mode)
+saved = load_report(model.model_name, mode, connection_id=connection_id)
 if saved is None:
     st.info("No report for this mode yet.")
 else:

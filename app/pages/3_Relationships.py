@@ -34,9 +34,9 @@ st.caption(
     "differently) do not match. A high missing dimension count can mean that."
 )
 
-if st.button("Generate SQL", type="primary"):
+if st.button("Sync SQL", type="primary"):
     result = write_relationship_sql(model.model_name, model.sql_provider, relationships)
-    st.success(f"Wrote {len(result.files)} file(s) to `{result.folder}`.")
+    st.success(f"Synced {len(result.files)} file(s) to `{result.folder}`.")
     if result.removed:
         st.write("Removed outdated files: " + ", ".join(path.name for path in result.removed))
     for path in result.files:

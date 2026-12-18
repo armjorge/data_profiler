@@ -71,6 +71,7 @@ def test_connect_creates_catalog_tables(catalog):
     assert _count(catalog, "data_model_name") == 0
     assert _count(catalog, "data_model_details") == 0
     assert _count(catalog, "data_model_relations") == 0
+    assert _count(catalog, "odbc_connection") == 0
 
 
 def test_reconnect_keeps_existing_rows(tmp_path):
@@ -290,3 +291,187 @@ def test_minimal_template_rows():
     workbook.save(buffer)
     (row,) = read_template(buffer.getvalue()).rows
     assert row.table_name == "orders" and row.is_pk is None
+
+
+# Filters and drop table
+
+
+def test_compound_filters_and_or():
+    from data_profiler.catalog.filters import FIELDS, Rule, apply_filters
+
+    assert "database" in FIELDS
+    rows = [
+        DetailRow("pub_fact", "id_sk", schema_name="raw"),
+        DetailRow("pub_fact", "name", schema_name="raw"),
+        DetailRow("period_sales", "amount", schema_name="raw"),
+        DetailRow("other", "id_sk", schema_name="raw"),
+    ]
+    groups = [
+        [Rule("table", "starts_with", "pub_"), Rule("column", "ends_with", "_sk")],
+        [Rule("table", "starts_with", "period")],
+    ]
+    filtered = apply_filters(rows, groups)
+    assert [row.label for row in filtered] == ["raw.pub_fact.id_sk", "raw.period_sales.amount"]
+    assert apply_filters(rows, []) == rows
+
+    mixed = [
+        DetailRow("mkt_lead", "id", database_name="CRM", schema_name="src"),
+        DetailRow("mkt_lead", "id", database_name="OPS", schema_name="src"),
+        DetailRow("orders", "id", database_name="CRM", schema_name="src"),
+    ]
+    by_db = apply_filters(mixed, [[Rule("database", "equals", "CRM"), Rule("table", "starts_with", "mkt_")]])
+    assert [row.label for row in by_db] == ["CRM.src.mkt_lead.id"]
+    assert apply_filters(mixed, [[Rule("database", "starts_with", "op")]])[0].database_name == "OPS"
+
+
+def test_deactivate_table_keeps_others(catalog):
+    from data_profiler.catalog.details import deactivate_table
+
+    model = create_model(catalog, "sales", "duckdb")
+    save_details(
+        catalog,
+        model.data_model_id,
+        [
+            DetailRow("orders", "a", schema_name="sales"),
+            DetailRow("orders", "b", schema_name="sales"),
+            DetailRow("items", "c", schema_name="sales"),
+        ],
+    )
+    removed = deactivate_table(catalog, model.data_model_id, TableRef(None, "sales", "orders"))
+    assert removed == 2
+    active = list_details(catalog, model.data_model_id)
+    assert [row.label for row in active] == ["sales.items.c"]
+    assert _count(catalog, "data_model_details", "NOT is_active") == 2
+
+
+# Export / import exchange
+
+
+def test_blank_template_is_empty_export_shape():
+    from data_profiler.catalog.exchange import (
+        DETAILS_HEADERS,
+        DETAILS_SHEET,
+        RELATIONSHIP_HEADERS,
+        RELATIONSHIPS_SHEET,
+        build_export,
+        read_export,
+    )
+
+    workbook = load_workbook(BytesIO(build_export([], [])))
+    assert workbook.sheetnames == [DETAILS_SHEET, RELATIONSHIPS_SHEET]
+    assert [cell.value for cell in workbook[DETAILS_SHEET][1]] == list(DETAILS_HEADERS)
+    assert workbook[DETAILS_SHEET].max_row == 1
+    assert [cell.value for cell in workbook[RELATIONSHIPS_SHEET][1]] == list(RELATIONSHIP_HEADERS)
+    assert workbook[RELATIONSHIPS_SHEET].max_row == 1
+    empty = read_export(build_export([], []))
+    assert empty.details == [] and empty.links.references == []
+    assert DETAILS_HEADERS[:4] == ("database", "schema", "table", "table_path")
+
+
+def test_export_import_path_column_shapes():
+    from data_profiler.catalog.exchange import DETAILS_HEADERS, DETAILS_SHEET, build_export, read_export
+
+    row = DetailRow("mkt_lead", "id", database_name="CRM", schema_name="src_data")
+    workbook = load_workbook(BytesIO(build_export([row], [])))
+    values = [cell.value for cell in workbook[DETAILS_SHEET][2]]
+    assert values[0:4] == ["CRM", "src_data", "mkt_lead", "CRM.src_data.mkt_lead"]
+
+    path_only = read_export(build_export([row], []))
+    assert path_only.details[0].ref.full_path == "CRM.src_data.mkt_lead"
+
+    separated = Workbook()
+    sheet = separated.active
+    sheet.title = DETAILS_SHEET
+    sheet.append(["database", "schema", "table", "column_name"])
+    sheet.append(["CRM", "src_data", "orders", "order_id"])
+    buffer = BytesIO()
+    separated.save(buffer)
+    imported = read_export(buffer.getvalue())
+    assert imported.details[0].ref.full_path == "CRM.src_data.orders"
+
+    legacy = Workbook()
+    legacy_sheet = legacy.active
+    legacy_sheet.title = DETAILS_SHEET
+    legacy_sheet.append(["table", "column_name"])
+    legacy_sheet.append(["CRM.src_data.orders", "order_id"])
+    legacy_buffer = BytesIO()
+    legacy.save(legacy_buffer)
+    legacy_import = read_export(legacy_buffer.getvalue())
+    assert legacy_import.details[0].ref.full_path == "CRM.src_data.orders"
+    assert "table_path" in DETAILS_HEADERS
+
+
+def test_export_filtered_and_full(catalog):
+    from data_profiler.catalog.exchange import build_export, visible_links
+    from data_profiler.catalog.relations import add_link, list_links
+    from openpyxl import load_workbook
+
+    model = create_model(catalog, "sales", "duckdb")
+    save_details(
+        catalog,
+        model.data_model_id,
+        [
+            DetailRow("pub_fact", "fk_sk", schema_name="raw", attribute_pk=None),
+            DetailRow("pub_dim", "id_sk", schema_name="raw"),
+            DetailRow("period_x", "id", schema_name="raw"),
+        ],
+    )
+    details = list_details(catalog, model.data_model_id)
+    by_label = {row.label: row for row in details}
+    add_link(
+        catalog,
+        model.data_model_id,
+        by_label["raw.pub_fact.fk_sk"].attribute_pk,
+        by_label["raw.pub_dim.id_sk"].attribute_pk,
+    )
+    links = list_links(catalog, model.data_model_id, details)
+    filtered = [row for row in details if row.table_name.startswith("pub_")]
+    workbook = load_workbook(BytesIO(build_export(filtered, links)))
+    assert workbook["details"].max_row == 3
+    assert workbook["relationships"].max_row == 2
+    full = load_workbook(BytesIO(build_export(details, links)))
+    assert full["details"].max_row == 4
+    assert len(visible_links(filtered, links)) == 1
+
+
+def test_import_export_modes(catalog):
+    from data_profiler.catalog.exchange import build_export, read_export
+    from data_profiler.catalog.relations import add_link, import_references, list_links
+
+    model = create_model(catalog, "sales", "duckdb")
+    save_details(
+        catalog,
+        model.data_model_id,
+        [
+            DetailRow("items", "order_id", schema_name="sales"),
+            DetailRow("orders", "order_id", schema_name="sales"),
+        ],
+    )
+    details = list_details(catalog, model.data_model_id)
+    by_label = {row.label: row for row in details}
+    add_link(
+        catalog,
+        model.data_model_id,
+        by_label["sales.items.order_id"].attribute_pk,
+        by_label["sales.orders.order_id"].attribute_pk,
+    )
+    content = build_export(details, list_links(catalog, model.data_model_id, details))
+
+    only_details = read_export(content, import_details=True, import_relationships=False)
+    assert only_details.details and not only_details.links.references
+
+    only_links = read_export(content, import_details=False, import_relationships=True)
+    assert not only_details.detail_rejected
+    assert only_links.links.references and not only_links.details
+
+    other = create_model(catalog, "other", "duckdb")
+    both = read_export(content, import_details=True, import_relationships=True)
+    save_details(catalog, other.data_model_id, both.details, keep_empty=True)
+    linked = import_references(catalog, other.data_model_id, both.links.references)
+    assert linked.added == 1
+    assert list_links(catalog, other.data_model_id)
+
+    orphan = read_export(content, import_details=False, import_relationships=True)
+    empty_model = create_model(catalog, "empty", "duckdb")
+    rejected = import_references(catalog, empty_model.data_model_id, orphan.links.references)
+    assert rejected.added == 0 and rejected.rejected

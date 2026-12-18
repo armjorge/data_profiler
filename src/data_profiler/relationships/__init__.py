@@ -16,6 +16,7 @@ from typing import Callable, Sequence
 from data_profiler.catalog.relations import Link
 from data_profiler.dialects import get_dialect
 from data_profiler.dialects.duckdb.relationships import relationship_sql as duckdb_sql
+from data_profiler.dialects.redshift.relationships import relationship_sql as redshift_sql
 from data_profiler.dialects.snowflake.relationships import relationship_sql as snowflake_sql
 from data_profiler.profiling import WriteResult, model_folder
 from data_profiler.tables import TableRef
@@ -24,7 +25,11 @@ RELATIONSHIPS_SQL_DIR = "relationships_sql"
 RELATIONSHIPS_ODBC_DIR = "relationships_odbc"
 FILE_KIND = "relationship"
 
-_RENDERERS: dict[str, Callable[..., str]] = {"snowflake": snowflake_sql, "duckdb": duckdb_sql}
+_RENDERERS: dict[str, Callable[..., str]] = {
+    "snowflake": snowflake_sql,
+    "duckdb": duckdb_sql,
+    "redshift": redshift_sql,
+}
 
 
 @dataclass(frozen=True)
@@ -126,12 +131,30 @@ def relationship_sql_files(model_name: str, root: Path | None = None) -> list[Pa
     return sorted(path for path in folder.glob("*.sql") if pattern.match(path.name))
 
 
-def relationship_result_folder(model_name: str, root: Path | None = None) -> Path:
-    return model_folder(model_name, root) / RELATIONSHIPS_ODBC_DIR
+def relationship_result_folder(
+    model_name: str,
+    root: Path | None = None,
+    *,
+    connection_id: str | None = None,
+) -> Path:
+    from data_profiler.execution import connection_dir_name
+
+    base = model_folder(model_name, root)
+    scoped = base / connection_dir_name(connection_id) / RELATIONSHIPS_ODBC_DIR
+    if connection_id is None:
+        legacy = base / RELATIONSHIPS_ODBC_DIR
+        if legacy.exists() and not scoped.exists():
+            return legacy
+    return scoped
 
 
 def relationship_result_path(
-    model_name: str, provider: str, relationship: Relationship, root: Path | None = None
+    model_name: str,
+    provider: str,
+    relationship: Relationship,
+    root: Path | None = None,
+    *,
+    connection_id: str | None = None,
 ) -> Path:
     stem = Path(relationship_file_name(get_dialect(provider).name, relationship)).stem
-    return relationship_result_folder(model_name, root) / f"{stem}.csv"
+    return relationship_result_folder(model_name, root, connection_id=connection_id) / f"{stem}.csv"

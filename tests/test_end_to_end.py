@@ -204,7 +204,11 @@ def test_cases_2_to_5(workspace):
         _no_exceptions(at)
 
     for mode in ("not_safe", "safe"):
-        report = root / "output/sales/data_profile_analysis" / f"data_profile_report_{mode}.csv"
+        report = (
+            root
+            / "output/sales/conn_env/data_profile_analysis"
+            / f"data_profile_report_{mode}.csv"
+        )
         with report.open() as handle:
             rows = {row["table"]: row for row in csv.DictReader(handle)}
         assert set(rows) == {"items", "logs", "orders"}
@@ -275,7 +279,8 @@ PAINS_SUMMARY = [
 
 
 def _relationships_report(root):
-    with (root / "output/sales/relationships_analysis/relationships_report.csv").open() as handle:
+    path = root / "output/sales/conn_env/relationships_analysis/relationships_report.csv"
+    with path.open() as handle:
         rows = list(csv.DictReader(handle))
     assert {row["relationship"] for row in rows} == {RELATIONSHIP_LABEL}
     return [[row[name] for name in ("result", "kind_of_join", "keys", "t1_rows", "t2_rows")] for row in rows]
@@ -294,7 +299,7 @@ def test_relationship_pages_without_relationships(workspace):
         assert any("no relationships yet" in info.value for info in at.info)
     at = _page("4_Query_relationships_SQL.py").run()
     _no_exceptions(at)
-    assert any("Generate them in 3. Relationships first" in info.value for info in at.info)
+    assert any("3. Relationships first" in info.value for info in at.info)
 
 
 def test_relationship_flow(workspace):
@@ -307,9 +312,9 @@ def test_relationship_flow(workspace):
     at = _page("3_Relationships.py").run()
     _no_exceptions(at)
     assert any(RELATIONSHIP_LABEL in markdown.value for markdown in at.markdown)
-    _widget(at.button, "Generate SQL").click().run()
+    _widget(at.button, "Sync SQL").click().run()
     _no_exceptions(at)
-    assert any("Wrote 1 file(s)" in message.value for message in at.success)
+    assert any("Synced 1 file(s)" in message.value for message in at.success)
 
     at = _page("4_Query_relationships_SQL.py").run()
     _no_exceptions(at)
@@ -337,7 +342,7 @@ def test_relationship_flow(workspace):
 def test_relationship_flow_through_odbc(workspace):
     root, warehouse = workspace
     _relationship_model(root, warehouse)
-    _widget(_page("3_Relationships.py").run().button, "Generate SQL").click().run()
+    _widget(_page("3_Relationships.py").run().button, "Sync SQL").click().run()
 
     at = _page("4_Query_relationships_SQL.py").run()
     _widget(at.button, "Run").click().run()
@@ -380,7 +385,7 @@ def test_model_erd_page(workspace):
     add_link(catalog, model.data_model_id, key("campaigns", "campaign_id"), key("leads", "source_campaign_id"))
     catalog.close()
 
-    _widget(_page("3_Relationships.py").run().button, "Generate SQL").click().run()
+    _widget(_page("3_Relationships.py").run().button, "Sync SQL").click().run()
     run_files(relationship_sql_files("crm"), relationship_result_folder("crm"), lambda: duckdb.connect(str(warehouse), read_only=True))
 
     catalog = connect(target_from_url(str(root / "db_modeling.duckdb")))
@@ -390,16 +395,20 @@ def test_model_erd_page(workspace):
     at = _page("Model_ERD.py").run()
     _no_exceptions(at)
     code = at.code[0].value
-    assert 'campaigns ||--o{ leads : "campaign_id = source_campaign_id (66.67% of keys match)"' in code
+    assert "campaigns ||--o{ leads" in code
+    assert "fact match 66.67%" in code
     assert 'leads }o..o{ campaigns : "lead_id = name (not profiled)"' in code
-    assert "INTEGER source_campaign_id FK" in code
-    assert "INTEGER campaign_id PK\n" in code
+    assert "col source_campaign_id FK" in code
+    assert "direction LR" in code
+    assert "col campaign_id PK" in code
+    assert "INTEGER campaign_id" not in code
     assert any("1 relationship(s) not profiled yet" in caption.value for caption in at.caption)
     assert (root / "output/crm/erd/crm_erd.mmd").read_text().rstrip("\n") == code.rstrip("\n")
 
     _widget(at.toggle, "Keys only").set_value(True).run()
     _no_exceptions(at)
     assert "VARCHAR name" not in at.code[0].value
+    assert " name\n" not in at.code[0].value
 
     home = AppTest.from_file(str(PAGES.parent / "Home.py"), default_timeout=60).run()
     _no_exceptions(home)
@@ -426,6 +435,40 @@ def test_top_menu_titles(workspace):
     erd = _page("Model_ERD.py").run()
     _no_exceptions(erd)
     assert erd.title[0].value == "4. Model ERD"
+
+
+def test_odbc_connections_ui_and_erd_picker(workspace):
+    from data_profiler.catalog.details import DetailRow
+    from data_profiler.catalog.models import create_model
+    from data_profiler.catalog.odbc_connections import add_connection
+
+    root, _ = workspace
+    catalog = connect(target_from_url(str(root / "db_modeling.duckdb")))
+    model = create_model(catalog, "sales", "duckdb")
+    save_details(
+        catalog,
+        model.data_model_id,
+        [DetailRow("orders", "id", schema_name="sales")],
+    )
+    add_connection(catalog, "warehouse", "duckdb", "MotherDuck")
+    catalog.close()
+
+    at = _page("2_Data_model.py").run()
+    _no_exceptions(at)
+    assert any(exp.label == "ODBC connections" for exp in at.expander)
+    assert any(widget.label == "Diagram ODBC connection" for widget in at.selectbox)
+
+    erd = _page("Model_ERD.py").run()
+    _no_exceptions(erd)
+    assert any(widget.label == "Diagram ODBC connection" for widget in erd.selectbox)
+    assert any(
+        "No profile results yet for connection" in caption.value for caption in erd.caption
+    )
+
+    query = _page("4_Query_generated_SQL.py").run()
+    _no_exceptions(query)
+    assert any(widget.label == "ODBC connection" for widget in query.selectbox)
+    assert any(widget.label == "Timeout (seconds)" for widget in query.number_input)
 
 
 def test_link_lines_name_both_tables(workspace):

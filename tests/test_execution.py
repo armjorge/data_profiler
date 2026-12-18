@@ -5,8 +5,11 @@ import pytest
 
 from data_profiler.execution import (
     ExecutionSetupError,
+    connection_dir_name,
     connection_string,
+    default_query_timeout_seconds,
     mask_secrets,
+    resolve_connection_string,
     result_folder,
     run_files,
     sql_files,
@@ -105,4 +108,105 @@ def test_sql_files_and_result_folder(tmp_path):
         (folder / name).write_text("SELECT 1")
     assert [path.name for path in sql_files("sales", "safe", tmp_path)] == ["duckdb_safe_1.sql"]
     assert [path.name for path in sql_files("sales", "not_safe", tmp_path)] == ["duckdb_not_safe_2.sql"]
-    assert result_folder("sales", "safe", tmp_path) == tmp_path / "sales" / "data_profile_odbc_safe"
+    assert result_folder("sales", "safe", tmp_path) == (
+        tmp_path / "sales" / "conn_env" / "data_profile_odbc_safe"
+    )
+    assert result_folder("sales", "safe", tmp_path, connection_id="prod") == (
+        tmp_path / "sales" / "conn_prod" / "data_profile_odbc_safe"
+    )
+
+
+def test_result_folder_prefers_legacy_when_present(tmp_path):
+    legacy = tmp_path / "sales" / "data_profile_odbc_safe"
+    legacy.mkdir(parents=True)
+    assert result_folder("sales", "safe", tmp_path) == legacy
+    assert result_folder("sales", "safe", tmp_path, connection_id="prod") == (
+        tmp_path / "sales" / "conn_prod" / "data_profile_odbc_safe"
+    )
+
+
+def test_resolve_connection_string_prefers_catalog():
+    assert resolve_connection_string("snowflake", dsn_or_conn="ProdDSN") == "DSN=ProdDSN"
+    assert resolve_connection_string(
+        "snowflake", dsn_or_conn=None, env={"odbc_snowflake": "EnvDSN"}
+    ) == "DSN=EnvDSN"
+
+
+def test_default_query_timeout_seconds():
+    assert default_query_timeout_seconds({}) == 900
+    assert default_query_timeout_seconds({"odbc_query_timeout_seconds": "30"}) == 30
+    assert default_query_timeout_seconds({"odbc_query_timeout_seconds": "bad"}) == 900
+
+
+def test_connection_dir_name_sanitizes():
+    assert connection_dir_name(None) == "conn_env"
+    assert connection_dir_name("a/b c") == "conn_a_b_c"
+
+
+def test_pending_sql_files(tmp_path):
+    import time
+
+    from data_profiler.execution import pending_sql_files
+
+    sql_dir = tmp_path / "sql"
+    out_dir = tmp_path / "out"
+    sql_dir.mkdir()
+    out_dir.mkdir()
+    never = sql_dir / "a.sql"
+    never.write_text("select 1")
+    newer = sql_dir / "b.sql"
+    newer.write_text("select 2")
+    csv_b = out_dir / "b.csv"
+    csv_b.write_text("x\n1\n")
+    time.sleep(0.05)
+    newer.write_text("select 2 updated")
+    current = sql_dir / "c.sql"
+    current.write_text("select 3")
+    csv_c = out_dir / "c.csv"
+    csv_c.write_text("x\n1\n")
+    pending = pending_sql_files([never, newer, current], out_dir)
+    assert [path.name for path in pending] == ["a.sql", "b.sql"]
+
+
+def test_pending_is_per_connection(tmp_path):
+    from data_profiler.execution import pending_sql_files
+
+    sql = tmp_path / "q.sql"
+    sql.write_text("select 1")
+    prod = result_folder("sales", "safe", tmp_path, connection_id="prod")
+    prod.mkdir(parents=True)
+    (prod / "q.csv").write_text("x\n1\n")
+    dev = result_folder("sales", "safe", tmp_path, connection_id="dev")
+    assert pending_sql_files([sql], prod) == []
+    assert pending_sql_files([sql], dev) == [sql]
+
+
+def test_timeout_skips_to_next_file(tmp_path):
+    import time
+
+    folder = tmp_path / "sql"
+    folder.mkdir()
+    first = folder / "duckdb_safe_aaa.sql"
+    first.write_text("SELECT 1 AS metric_value;")
+    second = folder / "duckdb_safe_bbb.sql"
+    second.write_text("SELECT 2 AS metric_value;")
+
+    class HungCursor(FakeCursor):
+        def execute(self, sql):
+            if "SELECT 1" in sql:
+                time.sleep(5)
+            return super().execute(sql)
+
+    class HungConnection(FakeConnection):
+        def cursor(self):
+            return HungCursor(self.connection)
+
+    hung = HungConnection(duckdb.connect())
+    out_dir = tmp_path / "out"
+    summary = run_files([first, second], out_dir, lambda: hung, timeout_seconds=1)
+    assert summary.failed == 1 and summary.succeeded == 1
+    assert "timed out" in summary.results[0].error.lower()
+    assert summary.results[0].csv_file is None
+    assert (out_dir / "duckdb_safe_bbb.csv").exists()
+    assert hung.closed
+

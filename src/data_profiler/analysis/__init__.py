@@ -140,26 +140,51 @@ def build_report(results: dict[str, TableResult], tables: Sequence[TableSpec]) -
     return frame, missing
 
 
-def report_path(model_name: str, mode: Mode, root: Path | None = None) -> Path:
-    return model_folder(model_name, root) / ANALYSIS_DIR / f"data_profile_report_{mode}.csv"
+def report_path(
+    model_name: str,
+    mode: Mode,
+    root: Path | None = None,
+    *,
+    connection_id: str | None = None,
+) -> Path:
+    from data_profiler.execution import connection_dir_name
+
+    base = model_folder(model_name, root)
+    scoped = base / connection_dir_name(connection_id) / ANALYSIS_DIR / f"data_profile_report_{mode}.csv"
+    if connection_id is None:
+        legacy = base / ANALYSIS_DIR / f"data_profile_report_{mode}.csv"
+        if legacy.exists() and not scoped.exists():
+            return legacy
+    return scoped
 
 
 def create_report(
-    model_name: str, mode: Mode, tables: Sequence[TableSpec], root: Path | None = None
+    model_name: str,
+    mode: Mode,
+    tables: Sequence[TableSpec],
+    root: Path | None = None,
+    *,
+    connection_id: str | None = None,
 ) -> Report:
-    folder = result_folder(model_name, mode, root)
+    folder = result_folder(model_name, mode, root, connection_id=connection_id)
     results, sources = read_results(folder) if folder.exists() else ({}, [])
     if not sources:
         raise AnalysisError(f"No results in {folder}. Run the generated SQL first.")
     frame, missing = build_report(results, tables)
-    path = report_path(model_name, mode, root)
+    path = report_path(model_name, mode, root, connection_id=connection_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(path, index=False)
     return Report(frame, missing, sources)
 
 
-def load_report(model_name: str, mode: Mode, root: Path | None = None) -> pd.DataFrame | None:
-    path = report_path(model_name, mode, root)
+def load_report(
+    model_name: str,
+    mode: Mode,
+    root: Path | None = None,
+    *,
+    connection_id: str | None = None,
+) -> pd.DataFrame | None:
+    path = report_path(model_name, mode, root, connection_id=connection_id)
     if not path.exists():
         return None
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)
@@ -168,6 +193,20 @@ def load_report(model_name: str, mode: Mode, root: Path | None = None) -> pd.Dat
     for column in ("duplicates", "is_valid_pk"):
         frame[column] = frame[column].map({"True": True, "False": False}).astype("boolean")
     return frame
+
+
+def preferred_profile_report(
+    model_name: str,
+    root: Path | None = None,
+    *,
+    connection_id: str | None = None,
+) -> pd.DataFrame | None:
+    """Prefer not_safe analysis, else safe, for the chosen ODBC connection."""
+    for mode in ("not_safe", "safe"):
+        frame = load_report(model_name, mode, root, connection_id=connection_id)
+        if frame is not None and not frame.empty:
+            return frame
+    return None
 
 
 def _is_false(value: object) -> bool:

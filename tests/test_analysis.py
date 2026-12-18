@@ -112,7 +112,7 @@ def _write_csv(path, rows):
 
 
 def test_create_report_from_csvs_and_invalid_tables(tmp_path):
-    folder = tmp_path / "sales" / "data_profile_odbc_safe"
+    folder = tmp_path / "sales" / "conn_env" / "data_profile_odbc_safe"
     folder.mkdir(parents=True)
     _write_csv(
         folder / "duckdb_safe_a.csv",
@@ -135,7 +135,9 @@ def test_create_report_from_csvs_and_invalid_tables(tmp_path):
     logs = TableSpec(TableRef(None, "sales", "logs"), (), ("message",))
 
     report = create_report("sales", "safe", [orders, logs], root=tmp_path)
-    saved = tmp_path / "sales" / "data_profile_analysis" / "data_profile_report_safe.csv"
+    saved = (
+        tmp_path / "sales" / "conn_env" / "data_profile_analysis" / "data_profile_report_safe.csv"
+    )
     assert saved.exists()
     assert len(report.frame) == 2 and report.missing == []
     orders_row = report.frame[report.frame["table"] == "orders"].iloc[0]

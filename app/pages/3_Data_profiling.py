@@ -34,9 +34,9 @@ mode = st.radio(
 batch_size = st.number_input("Tables per file", min_value=1, value=DEFAULT_BATCH_SIZE, step=1)
 st.write(f"{len(tables)} tables, language {dialect.label}.")
 
-if st.button("Generate SQL", type="primary"):
+if st.button("Sync SQL", type="primary"):
     result = write_profile_sql(model.model_name, model.sql_provider, mode, tables, int(batch_size))
-    st.success(f"Wrote {len(result.files)} file(s) to `{result.folder}`.")
+    st.success(f"Synced {len(result.files)} file(s) to `{result.folder}`.")
     if result.removed:
         st.write("Removed outdated files: " + ", ".join(path.name for path in result.removed))
     if result.tables_without_keys:
